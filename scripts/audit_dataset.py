@@ -28,41 +28,14 @@ import argparse
 import json
 import logging
 import sys
-from collections import Counter, defaultdict
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src.validation import sample_validator as sv  # noqa: E402
-
-
-def audit_rows(rows, kind: str, cfg: sv.ValidationConfig, model_check=None):
-    """
-    Veredito de cada linha {"id", "label", "features", ...} contra o resto do
-    dataset. Logica pura — testada em tests/test_sample_validator.py.
-    """
-    ref = sv.DatasetReference.from_rows(rows, kind, cfg=cfg)
-    results = []
-    for row in rows:
-        label = str(row["label"])
-        verdict = sv.validate(row["features"], label, kind, reference=ref,
-                              model_check=model_check, cfg=cfg)
-        results.append({
-            "id": row.get("id"),
-            "label": label,
-            "user_id": row.get("user_id"),
-            "created_at": row.get("created_at"),
-            **verdict.to_dict(),
-        })
-    return results
-
-
-def summarize(results):
-    per_label = defaultdict(Counter)
-    for r in results:
-        per_label[r["label"]][r["status"]] += 1
-    return per_label
+from src.validation.audit import audit_rows, summarize  # noqa: E402,F401
 
 
 def _worst_z(r) -> float:
@@ -77,7 +50,7 @@ def print_report(name: str, kind: str, results) -> None:
     print(f"  {'sinal':20} {'total':>6} {'ok':>6} {'susp':>6} {'rej':>6}")
     for label in sorted(per_label):
         c = per_label[label]
-        n = sum(c.values())
+        n = c["total"]
         flag = "  <-- " if (c["suspect"] + c["rejected"]) / n > 0.1 else ""
         print(f"  {label:20} {n:6} {c['accepted']:6} {c['suspect']:6} {c['rejected']:6}{flag}")
 

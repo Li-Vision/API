@@ -24,7 +24,14 @@ def _forget_dataset(dataset_id: Optional[str] = None) -> None:
     for name, (ds_id, _, _) in list(_DATASET_CACHE.items()):
         if dataset_id is None or ds_id == dataset_id:
             _DATASET_CACHE.pop(name, None)
+    _invalidate_samples(dataset_id)
+
+
+def _invalidate_samples(dataset_id: Optional[str] = None) -> None:
+    """As amostras do dataset mudaram: descarta a referencia da fila e a auditoria."""
+    from src.validation.audit import audit_cache
     collection_queue.invalidate(dataset_id)
+    audit_cache.invalidate(dataset_id)
 
 
 class CollectionService:
@@ -345,7 +352,7 @@ class CollectionService:
                 return {"ok": True, "deleted": 0, "message": "Nenhuma amostra encontrada para este gesto."}
             
             res = supabase.table("samples").delete().eq("dataset_id", dataset_id).eq("label", target_label).execute()
-            collection_queue.invalidate(dataset_id)
+            _invalidate_samples(dataset_id)
             deleted_count = len(res.data) if res.data else 0
             logger.info("[delete_label] Deletadas %d amostras", deleted_count)
             return {"ok": True, "deleted": deleted_count}
@@ -364,7 +371,7 @@ class CollectionService:
     def rename_label(self, dataset_id: str, old_label: str, new_label: str) -> dict:
         try:
             supabase.table("samples").update({"label": new_label.upper()}).eq("dataset_id", dataset_id).eq("label", old_label.upper()).execute()
-            collection_queue.invalidate(dataset_id)
+            _invalidate_samples(dataset_id)
             return {"ok": True}
         except Exception as e:
             return {"ok": False, "error": str(e)}
@@ -378,12 +385,16 @@ class CollectionService:
             return {"ok": False, "error": "Ticket não encontrado (expirado ou de outro servidor)."}
         return {"ok": True, **ticket}
 
-    def list_quarantine(self, dataset_id: Optional[str] = None, label: Optional[str] = None) -> dict:
+    def list_quarantine(self, dataset_id: Optional[str] = None, label: Optional[str] = None,
+                        with_features: bool = False) -> dict:
+        """`with_features`: inclui os vetores (miniaturas da revisao em grade no painel web)."""
         from src.services.collection_queue import QUARANTINE_TABLE
+        cols = "id, dataset_id, label, kind, user_id, reasons, scores, created_at"
+        if with_features:
+            cols += ", features"
         try:
             def query():
-                q = supabase.table(QUARANTINE_TABLE).select(
-                    "id, dataset_id, label, kind, user_id, reasons, scores, created_at")
+                q = supabase.table(QUARANTINE_TABLE).select(cols)
                 if dataset_id:
                     q = q.eq("dataset_id", dataset_id)
                 if label:
@@ -451,7 +462,7 @@ class CollectionService:
             # na quarentena, nunca a amostra perdida.
             retry_transient(lambda: supabase.table("samples").insert(row).execute())
             supabase.table(QUARANTINE_TABLE).delete().eq("id", item_id).execute()
-            collection_queue.invalidate(item["dataset_id"])
+            _invalidate_samples(item["dataset_id"])
             return {"ok": True, "label": row["label"]}
         except Exception as e:
             logger.error("[approve_quarantine] Erro: %s", e)
@@ -463,6 +474,74 @@ class CollectionService:
             supabase.table(QUARANTINE_TABLE).delete().eq("id", item_id).execute()
             return {"ok": True}
         except Exception as e:
+            return {"ok": False, "error": str(e)}
+
+    # ------------------------------------------------------------------
+    # Explorador de datasets (painel web)
+    # ------------------------------------------------------------------
+    def audit_dataset(self, dataset_id: str, label: Optional[str] = None,
+                      status: Optional[str] = None, limit: int = 60, offset: int = 0) -> dict:
+        """
+        Veredito de cada amostra do dataset, piores primeiro, paginado. As
+        features vem so' para as amostras da pagina (para desenhar a mao).
+        """
+        from src.validation.audit import audit_cache, summarize
+
+        ds = supabase.table("datasets").select("id, name, type").eq("id", dataset_id).execute().data
+        if not ds:
+            return {"ok": False, "error": "Dataset não encontrado."}
+        kind = sv.KIND_DYNAMIC if ds[0]["type"] == "dynamic" else sv.KIND_STATIC
+
+        def load():
+            rows = fetch_all(
+                lambda: supabase.table("samples")
+                .select("id, label, features, user_id, created_at")
+                .eq("dataset_id", dataset_id),
+                page_size=100 if kind == sv.KIND_DYNAMIC else 1000,
+            )
+            return rows, kind
+
+        results, computed_at = audit_cache.get(dataset_id, load)
+
+        filtered = results
+        if label:
+            filtered = [r for r in filtered if r["label"] == label.upper()]
+        if status == "problems":
+            filtered = [r for r in filtered if r["status"] != sv.STATUS_ACCEPTED]
+        elif status and status != "all":
+            filtered = [r for r in filtered if r["status"] == status]
+        limit = max(1, min(limit, 200))
+        page = [dict(r) for r in filtered[offset:offset + limit]]
+
+        ids = [r["id"] for r in page]
+        if ids:
+            feats = supabase.table("samples").select("id, features").in_("id", ids).execute().data
+            by_id = {f["id"]: f["features"] for f in feats}
+            for r in page:
+                r["features"] = by_id.get(r["id"])
+
+        return {
+            "ok": True,
+            "dataset": ds[0],
+            "kind": kind,
+            "computed_at": computed_at,
+            "summary": summarize(results),
+            "total": len(filtered),
+            "offset": offset,
+            "items": page,
+        }
+
+    def delete_sample(self, sample_id: str) -> dict:
+        """Apaga UMA amostra (descartada no explorador de datasets)."""
+        try:
+            res = supabase.table("samples").select("id, dataset_id").eq("id", sample_id).execute()
+            if not res.data:
+                return {"ok": False, "error": "Amostra não encontrada."}
+            supabase.table("samples").delete().eq("id", sample_id).execute()
+            _invalidate_samples(res.data[0]["dataset_id"])
+            return {"ok": True}
+        except Exception as e:
+            logger.error("[delete_sample] Erro: %s", e)
             return {"ok": False, "error": str(e)}
 
     def get_ranking(self) -> dict:

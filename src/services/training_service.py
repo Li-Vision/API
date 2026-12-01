@@ -19,6 +19,7 @@ from src.core.pagination import fetch_all
 from src.data_collection import holistic_features as hf
 from src.data_collection import hand_shape_features as hs
 from src.training.static_trainer import train_hand_shape_classifier
+from src.training.metrics import build_metrics, upload_metrics
 
 logger = logging.getLogger(__name__)
 
@@ -231,11 +232,13 @@ class TrainingService:
                             time.time() - t_fit, result["used_samples"])
                 clf, acc, report = result["model"], result["accuracy"], result["report"]
                 evaluated = result["evaluated"]
+                eval_true, eval_pred = result.get("y_true", []), result.get("y_pred", [])
                 n_features, layers = hs.FEATURES, (128, 64)
                 feature_schema = hs.SCHEMA_HAND_SHAPE_V1
                 self._update_job(job_id, {"progress": 80, "stage": "evaluating"})
             else:
-                clf, acc, report, evaluated, n_features, layers = self._fit_legacy_static(df, job_id)
+                (clf, acc, report, evaluated, n_features, layers,
+                 eval_true, eval_pred) = self._fit_legacy_static(df, job_id)
                 feature_schema = hf.SCHEMA_HANDS_V1
 
             os.makedirs(_MODEL_TMP_DIR, exist_ok=True)
@@ -254,6 +257,8 @@ class TrainingService:
                     file=f,
                     file_options={"content-type": "application/octet-stream"}
                 )
+            upload_metrics(supabase.storage, storage_path,
+                           build_metrics(eval_true, eval_pred, evaluated), logger)
 
             model_update = {
                 "storage_path": storage_path,
@@ -449,7 +454,9 @@ class TrainingService:
                 f"Colete mais amostras para obter uma medida confiavel.\n\n" + report
             )
 
-        return clf, acc, report, X_test is not None, n_features, (layer1, layer2, layer3)
+        eval_true = list(y_test) if X_test is not None else list(y_train)
+        return (clf, acc, report, X_test is not None, n_features, (layer1, layer2, layer3),
+                eval_true, list(y_pred))
 
     # ================================================================
     # DINAMICO — PyTorch GRU (LSTM-like)
@@ -764,6 +771,8 @@ class TrainingService:
                     file=f,
                     file_options={"content-type": "application/octet-stream"}
                 )
+            upload_metrics(supabase.storage, storage_path,
+                           build_metrics(y_true_labels, y_pred_labels, idx_val is not None), logger)
 
             model_update = {
                 "storage_path": storage_path,
@@ -826,6 +835,40 @@ class TrainingService:
             grouped[name]["total_samples"] += m.get("total_samples_trained", 0)
 
         return {"models": list(grouped.values())}
+
+    def get_model_metrics(self, model_name: str) -> dict:
+        """
+        Metricas de cada parte (static/dynamic) de um modelo: a matriz de
+        confusao gravada no treino, ou None para modelos treinados antes dela
+        existir (o relatorio em texto segue disponivel).
+        """
+        import json
+        from src.training.metrics import metrics_storage_path
+
+        rows = (supabase.table("models")
+                .select("id, name, type, storage_path, accuracy, classification_report, "
+                        "total_samples_trained, updated_at")
+                .eq("name", model_name.upper()).execute().data)
+        if not rows:
+            return {"ok": False, "error": "Modelo não encontrado."}
+
+        out = {"ok": True, "name": model_name.upper(), "parts": {}}
+        for m in rows:
+            metrics = None
+            if m.get("storage_path"):
+                try:
+                    raw = supabase.storage.from_("models").download(metrics_storage_path(m["storage_path"]))
+                    metrics = json.loads(raw)
+                except Exception:
+                    metrics = None  # treinado antes das metricas estruturadas
+            out["parts"][m["type"]] = {
+                "accuracy": m.get("accuracy"),
+                "report": m.get("classification_report"),
+                "total_samples_trained": m.get("total_samples_trained"),
+                "updated_at": m.get("updated_at"),
+                "metrics": metrics,
+            }
+        return out
 
     def activate_model(self, model_id_or_name: str) -> dict:
         import yaml

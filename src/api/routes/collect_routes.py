@@ -118,8 +118,8 @@ async def rename_label(dataset_id: str, label: str, payload: RenameLabelPayload,
 
 @router.get("/quarantine")
 def list_quarantine(dataset_id: Optional[str] = None, label: Optional[str] = None,
-                    admin: dict = Depends(require_admin)):
-    return get_service().list_quarantine(dataset_id, label)
+                    with_features: bool = False, admin: dict = Depends(require_admin)):
+    return get_service().list_quarantine(dataset_id, label, with_features)
 
 class ApproveQuarantinePayload(BaseModel):
     # Rotulo corrigido; vazio/ausente mantem o rotulo gravado.
@@ -133,6 +133,21 @@ def get_quarantine_item(item_id: str, admin: dict = Depends(require_admin)):
 def approve_quarantine(item_id: str, payload: Optional[ApproveQuarantinePayload] = None,
                        admin: dict = Depends(require_admin)):
     return get_service().approve_quarantine(item_id, payload.label if payload else None)
+
+@router.get("/datasets/{dataset_id}/audit")
+def audit_dataset(dataset_id: str, label: Optional[str] = None, status: Optional[str] = None,
+                  limit: int = 60, offset: int = 0, admin: dict = Depends(require_admin)):
+    """
+    Explorador de datasets: veredito de cada amostra (piores primeiro),
+    resumo por sinal e as features da pagina para desenhar a mao.
+    `status`: accepted | suspect | rejected | problems (suspect+rejected) | all.
+    Cache de 10 min por dataset.
+    """
+    return get_service().audit_dataset(dataset_id, label, status, limit, offset)
+
+@router.delete("/samples/{sample_id}")
+def delete_sample(sample_id: str, admin: dict = Depends(require_admin)):
+    return get_service().delete_sample(sample_id)
 
 @router.get("/datasets/{dataset_id}/labels/{label}/example")
 def label_example(dataset_id: str, label: str, admin: dict = Depends(require_admin)):
