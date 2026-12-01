@@ -140,7 +140,8 @@ def audit_dataset(dataset_id: str, label: Optional[str] = None, status: Optional
     """
     Explorador de datasets: veredito de cada amostra (piores primeiro),
     resumo por sinal e as features da pagina para desenhar a mao.
-    `status`: accepted | suspect | rejected | all. Cache de 10 min por dataset.
+    `status`: accepted | suspect | rejected | problems (suspect+rejected) | all.
+    Cache de 10 min por dataset.
     """
     return get_service().audit_dataset(dataset_id, label, status, limit, offset)
 

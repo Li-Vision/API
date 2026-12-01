@@ -506,7 +506,9 @@ class CollectionService:
         filtered = results
         if label:
             filtered = [r for r in filtered if r["label"] == label.upper()]
-        if status and status != "all":
+        if status == "problems":
+            filtered = [r for r in filtered if r["status"] != sv.STATUS_ACCEPTED]
+        elif status and status != "all":
             filtered = [r for r in filtered if r["status"] == status]
         limit = max(1, min(limit, 200))
         page = [dict(r) for r in filtered[offset:offset + limit]]
