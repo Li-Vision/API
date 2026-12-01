@@ -385,12 +385,16 @@ class CollectionService:
             return {"ok": False, "error": "Ticket não encontrado (expirado ou de outro servidor)."}
         return {"ok": True, **ticket}
 
-    def list_quarantine(self, dataset_id: Optional[str] = None, label: Optional[str] = None) -> dict:
+    def list_quarantine(self, dataset_id: Optional[str] = None, label: Optional[str] = None,
+                        with_features: bool = False) -> dict:
+        """`with_features`: inclui os vetores (miniaturas da revisao em grade no painel web)."""
         from src.services.collection_queue import QUARANTINE_TABLE
+        cols = "id, dataset_id, label, kind, user_id, reasons, scores, created_at"
+        if with_features:
+            cols += ", features"
         try:
             def query():
-                q = supabase.table(QUARANTINE_TABLE).select(
-                    "id, dataset_id, label, kind, user_id, reasons, scores, created_at")
+                q = supabase.table(QUARANTINE_TABLE).select(cols)
                 if dataset_id:
                     q = q.eq("dataset_id", dataset_id)
                 if label:

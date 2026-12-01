@@ -118,8 +118,8 @@ async def rename_label(dataset_id: str, label: str, payload: RenameLabelPayload,
 
 @router.get("/quarantine")
 def list_quarantine(dataset_id: Optional[str] = None, label: Optional[str] = None,
-                    admin: dict = Depends(require_admin)):
-    return get_service().list_quarantine(dataset_id, label)
+                    with_features: bool = False, admin: dict = Depends(require_admin)):
+    return get_service().list_quarantine(dataset_id, label, with_features)
 
 class ApproveQuarantinePayload(BaseModel):
     # Rotulo corrigido; vazio/ausente mantem o rotulo gravado.
