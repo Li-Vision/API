@@ -244,6 +244,36 @@ def test_exemplo_do_sinal_ignora_corrompida_e_destoante():
     assert idx not in (0, 1, None)
 
 
+def test_auditoria_ordena_piores_primeiro_e_resume_por_sinal():
+    from src.validation.audit import audit_rows, sort_worst_first, summarize
+
+    rows = [{"id": i, **r} for i, r in enumerate(_rows())]
+    rows.append({"id": "bad", "label": "B", "features": [0.0] * sv.HOLISTIC_FRAME})
+    rows.append({"id": "swap", "label": "B", "features": _holistic_vec(_FIST)})
+    results = sort_worst_first(audit_rows(rows, sv.KIND_STATIC))
+    assert [r["id"] for r in results[:2]] == ["bad", "swap"]
+    summary = summarize(results)
+    assert summary["B"]["total"] == 32 and summary["B"]["rejected"] == 1
+    assert summary["A"]["total"] == 30
+
+
+def test_cache_da_auditoria_calcula_uma_vez_e_respeita_invalidacao():
+    from src.validation.audit import AuditCache
+
+    calls = []
+
+    def load():
+        calls.append(1)
+        return [{"id": i, **r} for i, r in enumerate(_rows(10))], sv.KIND_STATIC
+
+    cache = AuditCache()
+    first = cache.get("ds", load)
+    assert cache.get("ds", load) is first and len(calls) == 1
+    cache.invalidate("ds")
+    cache.get("ds", load)
+    assert len(calls) == 2
+
+
 def test_auditoria_marca_as_ruins():
     sys.path.insert(0, str(ROOT / "scripts"))
     from audit_dataset import audit_rows
