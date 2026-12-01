@@ -76,15 +76,15 @@ def get_ticket(ticket_id: str, wait: float = 0.0, user: dict = Depends(verify_to
     return get_service().get_ticket(ticket_id)
 
 @router.get("/datasets")
-async def get_datasets():
+async def get_datasets(user: dict = Depends(verify_token)):
     return get_service().get_datasets()
 
 @router.get("/datasets/{dataset_id}/stats")
-async def get_dataset_stats(dataset_id: str):
+async def get_dataset_stats(dataset_id: str, user: dict = Depends(verify_token)):
     return get_service().get_dataset_info(dataset_id)
 
 @router.get("/ranking")
-async def get_ranking():
+async def get_ranking(user: dict = Depends(verify_token)):
     return get_service().get_ranking()
 
 class RenameDatasetPayload(BaseModel):
