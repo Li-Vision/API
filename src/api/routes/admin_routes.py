@@ -51,7 +51,7 @@ def set_rules(payload: RulesPayload, admin: dict = Depends(require_admin)):
         }
 
 @router.post("/mode")
-def set_mode(payload: ModePayload):
+def set_mode(payload: ModePayload, admin: dict = Depends(require_admin)):
     """
     Altera o modo padrão de operação do servidor.
     NOTA: Isso NÃO afeta sessões WebSocket já conectadas.
@@ -71,7 +71,7 @@ def set_mode(payload: ModePayload):
         }
 
 @router.post("/detection")
-def set_detection(payload: DetectionPayload):
+def set_detection(payload: DetectionPayload, admin: dict = Depends(require_admin)):
     """
     Altera o modo de detecção padrão e recarrega o cache de modelos.
     NOTA: Novas sessões WebSocket usarão este modo.
@@ -102,7 +102,7 @@ def set_detection(payload: DetectionPayload):
         }
     
 @router.post("/train")
-def train_background(background_tasks: BackgroundTasks):
+def train_background(background_tasks: BackgroundTasks, admin: dict = Depends(require_admin)):
     # valida se já existe dataset
     def background_train():
         import src.training.sequence_trainer as trainer
@@ -111,7 +111,7 @@ def train_background(background_tasks: BackgroundTasks):
     return {"ok": True, "status": "training_started"}
 
 @router.get("/export-samples")
-def export_samples():
+def export_samples(admin: dict = Depends(require_admin)):
     """Retorna todas as amostras do banco de dados para backup."""
     try:
         # Busca todas as amostras com label, features e timestamp
@@ -130,7 +130,7 @@ def export_samples():
         raise HTTPException(500, f"Falha ao exportar dados: {e}")
 
 @router.post("/import-samples")
-def import_samples(payload: ImportPayload):
+def import_samples(payload: ImportPayload, admin: dict = Depends(require_admin)):
     """Importa amostras e datasets de um arquivo de backup."""
     try:
         # 1. Mapeia IDs antigos para novos IDs para manter integridade

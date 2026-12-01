@@ -1,6 +1,7 @@
-from fastapi import APIRouter, BackgroundTasks
+from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel
 from src.core.model_cache import ModelCache
+from src.api.routes.learning_routes import require_admin
 import logging
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,8 @@ def _run_training_in_background(dataset_ids: list, model_name: str):
 
 
 @router.post("/start")
-async def start_training(payload: TrainStartPayload, background_tasks: BackgroundTasks):
+async def start_training(payload: TrainStartPayload, background_tasks: BackgroundTasks,
+                         admin: dict = Depends(require_admin)):
     """
     Inicia o treinamento em background e retorna imediatamente.
     O frontend deve fazer polling em /train/status/by-model/{model_name} para acompanhar.
@@ -144,7 +146,7 @@ async def list_models():
     return get_service().list_models()
 
 @router.post("/activate")
-async def activate_model(payload: ActivatePayload):
+async def activate_model(payload: ActivatePayload, admin: dict = Depends(require_admin)):
     res = get_service().activate_model(payload.model_id)
     if res.get("ok"):
         # Recarrega o cache global de modelos (novas sessões WS usarão o novo modelo)
