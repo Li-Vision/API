@@ -190,10 +190,12 @@ def train_hand_shape_classifier(rows, aspect: Optional[float] = None) -> dict:
     resumo = ", ".join(f"{c}: {counts[c]} amostras / {n_sessions[c]} sessao(oes)" for c in classes)
 
     evaluated = len(test_idx) > 0 and len(set(labels[train_idx])) == len(classes)
+    y_true_eval, y_pred_eval = [], []
     if evaluated:
         probe = _fit(points[train_idx], labels[train_idx])
         y_pred = probe.predict(hs.features_from_points(points[test_idx]))
         acc = float(accuracy_score(labels[test_idx], y_pred))
+        y_true_eval, y_pred_eval = labels[test_idx].tolist(), list(y_pred)
         report = (
             f"Avaliado em {len(test_idx)} amostras de sessoes de coleta que o treino "
             f"nao viu (treino: {len(train_idx)}). O modelo final usa todas as amostras.\n"
@@ -225,4 +227,7 @@ def train_hand_shape_classifier(rows, aspect: Optional[float] = None) -> dict:
         "used_samples": int(len(points)),
         "classes": classes,
         "evaluated": evaluated,
+        # Sessoes de teste: rotulo verdadeiro x previsto (matriz de confusao).
+        "y_true": y_true_eval,
+        "y_pred": y_pred_eval,
     }

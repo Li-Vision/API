@@ -145,6 +145,11 @@ async def get_training_status(job_id: str):
 async def list_models():
     return get_service().list_models()
 
+@router.get("/models/{model_name}/metrics")
+def model_metrics(model_name: str, admin: dict = Depends(require_admin)):
+    """Matriz de confusao e acerto por sinal de cada parte do modelo (painel web)."""
+    return get_service().get_model_metrics(model_name)
+
 @router.post("/activate")
 async def activate_model(payload: ActivatePayload, admin: dict = Depends(require_admin)):
     res = get_service().activate_model(payload.model_id)

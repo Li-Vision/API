@@ -197,6 +197,11 @@ def test_treino_marca_o_formato_no_modelo(trained):
     assert trained["accuracy"] == pytest.approx(1.0)
 
 
+def test_treino_devolve_o_que_avaliou_para_a_matriz_de_confusao(trained):
+    assert len(trained["y_true"]) == len(trained["y_pred"]) > 0
+    assert set(trained["y_true"]) == {"A", "B"}
+
+
 def test_treino_recusa_dataset_de_uma_letra_so():
     rng = np.random.default_rng(0)
     rows = [_holistic_row("open", "A", rng, t=i) for i in range(10)]
