@@ -95,6 +95,21 @@ def test_salto_de_rastreamento_e_suspeito():
     assert v.status == sv.STATUS_SUSPECT
 
 
+def test_estatico_hands_v1_130_e_validado_pela_mao():
+    """Datasets estaticos 'so maos' de 130 (treinados por forma da mao desde o #24)."""
+    vec = hf.build_frame_vector(parse_input([_hand(_OPEN)]), hf.SCHEMA_HANDS_V1)
+    assert len(vec) == hf.HANDS_FEATURES
+    assert sv.validate(vec, "B", sv.KIND_STATIC).status == sv.STATUS_ACCEPTED
+
+    rows = [{"label": "B", "features": hf.build_frame_vector(parse_input([_hand(_OPEN)]), hf.SCHEMA_HANDS_V1)}
+            for _ in range(20)]
+    rows += [{"label": "A", "features": hf.build_frame_vector(parse_input([_hand(_FIST)]), hf.SCHEMA_HANDS_V1)}
+             for _ in range(20)]
+    ref = sv.DatasetReference.from_rows(rows, sv.KIND_STATIC)
+    fist = hf.build_frame_vector(parse_input([_hand(_FIST)]), hf.SCHEMA_HANDS_V1)
+    assert sv.validate(fist, "B", sv.KIND_STATIC, reference=ref).status == sv.STATUS_SUSPECT
+
+
 def test_formato_legado_42():
     from src.data_collection.static_collector import StaticCollector
     hand = parse_input([_hand(_OPEN)]).hands[0]

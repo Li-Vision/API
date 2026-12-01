@@ -50,6 +50,10 @@ HOLISTIC_FRAME = hf.frame_size(hf.SCHEMA_HOLISTIC_V1)
 # (pulso absoluto + 21 x (dx, dy, z) por mao): os unicos que sabemos auditar
 # alem do basico.
 _DYNAMIC_FRAME_SIZES = (HOLISTIC_FRAME, hf.HANDS_FEATURES)
+# Estaticos com o bloco de maos nesse mesmo layout: holistic_v1 (269) e
+# hands_v1 (130). A mao 1 fica nas mesmas posicoes nos dois (ver o treino por
+# forma da mao em training_service).
+_HAND_BLOCK_STATIC_SIZES = (HOLISTIC_FRAME, hf.HANDS_FEATURES)
 
 
 @dataclass
@@ -225,7 +229,7 @@ def _check_static(vec: np.ndarray, cfg: ValidationConfig) -> List[Issue]:
         # Relativo a caixa da mao: o tamanho e' sempre ~1.4, a borda nao se aplica.
         return check_hand_points(_legacy_points(vec), cfg, absolute=False)
 
-    if vec.size == HOLISTIC_FRAME:
+    if vec.size in _HAND_BLOCK_STATIC_SIZES:
         pts = _hand_points_from_block(vec[:hf.HAND_FEATURES])
         if pts is None:
             return [Issue("hand_missing", "Amostra sem a mão principal.", "error")]
@@ -233,7 +237,8 @@ def _check_static(vec: np.ndarray, cfg: ValidationConfig) -> List[Issue]:
 
     return [Issue(
         "bad_size",
-        f"{vec.size} features; esperado {LEGACY_STATIC_SIZE} (só mãos) ou {HOLISTIC_FRAME} (holístico).",
+        f"{vec.size} features; esperado {LEGACY_STATIC_SIZE} ou {hf.HANDS_FEATURES} (só mãos) "
+        f"ou {HOLISTIC_FRAME} (holístico).",
         "error",
     )]
 
@@ -324,7 +329,7 @@ def descriptors(features, kind: str, window: Optional[int] = None) -> Optional[L
             mirrored = pts.copy()
             mirrored[:, 0] = 1.0 - mirrored[:, 0]
             return [{"shape": pts.ravel()}, {"shape": mirrored.ravel()}]
-        if vec.size == HOLISTIC_FRAME:
+        if vec.size in _HAND_BLOCK_STATIC_SIZES:
             pts = hs.points_from_holistic_vector(vec, 0)
             if pts is None:
                 return None

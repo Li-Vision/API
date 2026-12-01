@@ -27,7 +27,7 @@ _torch_models: dict = {}  # nome -> (id do checkpoint, modulo pronto)
 def _static_input(model, vec: np.ndarray):
     """Vetor de entrada do modelo estatico para a amostra, ou None se incompativel."""
     if getattr(model, "feature_schema_", None) == hs.SCHEMA_HAND_SHAPE_V1:
-        if vec.size != sv.HOLISTIC_FRAME:
+        if vec.size not in sv._HAND_BLOCK_STATIC_SIZES:
             return None
         pts = hs.points_from_holistic_vector(vec, 0)
         return None if pts is None else hs.features_from_points(pts)
