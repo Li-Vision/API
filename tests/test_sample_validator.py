@@ -257,21 +257,77 @@ def test_auditoria_ordena_piores_primeiro_e_resume_por_sinal():
     assert summary["A"]["total"] == 30
 
 
-def test_cache_da_auditoria_calcula_uma_vez_e_respeita_invalidacao():
+class _MemoryStore:
+    def __init__(self):
+        self.docs = {}
+
+    def load(self, key):
+        return dict(self.docs[key]) if key in self.docs else None
+
+    def save(self, key, document):
+        self.docs[key] = dict(document)
+
+
+def _audit_load(calls):
+    def load():
+        calls.append(1)
+        rows = [{"id": str(i), "user_id": "u", **r} for i, r in enumerate(_rows(10))]
+        rows.append({"id": "swap", "label": "B", "features": _holistic_vec(_FIST)})
+        return rows, sv.KIND_STATIC
+    return load
+
+
+def test_auditoria_calcula_em_segundo_plano_uma_vez_por_conteudo():
+    from src.validation.audit import AuditCache
+
+    jobs, calls = [], []
+    cache = AuditCache(spawn=jobs.append)
+    entry, computing, error = cache.fetch("ds", "v1", _audit_load(calls))
+    assert entry is None and computing and error is None and not calls  # nao esperou
+    cache.fetch("ds", "v1", _audit_load(calls))
+    assert len(jobs) == 1
+    jobs.pop()()
+    entry, computing, _ = cache.fetch("ds", "v1", _audit_load(calls))
+    assert entry and not computing and len(calls) == 1 and not jobs
+    assert "user_id" not in entry["results"][0]
+    # Conteudo mudou: mostra o antigo enquanto recalcula.
+    old, computing, _ = cache.fetch("ds", "v2", _audit_load(calls))
+    assert old is entry and computing and len(jobs) == 1
+
+
+def test_auditoria_guardada_sobrevive_ao_reinicio_e_lembra_a_revisao():
+    from src.validation.audit import AuditCache
+
+    store, calls = _MemoryStore(), []
+    first = AuditCache(store=store, spawn=lambda job: job())
+    first.fetch("ds", "v1", _audit_load(calls))
+    first.mark_reviewed("ds", "swap")
+
+    again = AuditCache(store=store, spawn=lambda job: job())  # servidor reiniciou
+    entry, computing, _ = again.fetch("ds", "v1", _audit_load(calls))
+    assert entry and not computing and len(calls) == 1
+    again.invalidate("ds")
+    entry, _, _ = again.fetch("ds", "v1", _audit_load(calls))
+    assert len(calls) == 2
+    assert next(r for r in entry["results"] if r["id"] == "swap")["status"] == sv.STATUS_ACCEPTED
+
+    again.remove("ds", ["swap"])
+    assert all(r["id"] != "swap" for r in store.docs["ds"]["results"])
+
+
+def test_auditoria_com_erro_nao_tenta_de_novo_a_cada_consulta():
     from src.validation.audit import AuditCache
 
     calls = []
 
     def load():
         calls.append(1)
-        return [{"id": i, **r} for i, r in enumerate(_rows(10))], sv.KIND_STATIC
+        raise RuntimeError("sem banco")
 
-    cache = AuditCache()
-    first = cache.get("ds", load)
-    assert cache.get("ds", load) is first and len(calls) == 1
-    cache.invalidate("ds")
-    cache.get("ds", load)
-    assert len(calls) == 2
+    cache = AuditCache(spawn=lambda job: job())
+    for _ in range(3):
+        entry, computing, error = cache.fetch("ds", "v1", load)
+    assert entry is None and not computing and error == "sem banco" and len(calls) == 1
 
 
 def test_auditoria_marca_as_ruins():

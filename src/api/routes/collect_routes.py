@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from typing import List, Dict, Any, Optional
+from pydantic import BaseModel, Field
+from typing import List, Dict, Any, Literal, Optional
 from src.api.routes.auth_routes import verify_token
 
 class PointModel(BaseModel):
@@ -54,6 +54,55 @@ def collect_static(payload: StaticPayload, user: dict = Depends(verify_token)):
 
     return get_service().collect_static(payload.label, frame, payload.dataset_name, user.get("user_id"))
 
+def require_admin(user: dict = Depends(verify_token)):
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Permissão negada. Apenas admins podem realizar esta ação.")
+    return user
+
+class VideoFramesPayload(BaseModel):
+    """Pontos extraidos de um video no navegador (o video em si nao e' enviado)."""
+    label: str = Field(min_length=1, max_length=60)
+    dataset_name: str = Field(min_length=1, max_length=80)
+    kind: Literal["static", "dynamic"]
+    width: int = Field(gt=0, le=8192)
+    height: int = Field(gt=0, le=8192)
+    one_hand: bool = False
+    holistic: bool = True
+    start: float = Field(0.0, ge=0)
+    end: Optional[float] = Field(None, ge=0)
+    # False = so' simula: devolve quantas amostras sairiam, sem gravar.
+    commit: bool = False
+    # Pontos detectados na imagem NAO espelhada (o navegador desfaz o espelho).
+    # {"t": s, "hands": [[[x,y,z]×21]], "pose": [[x,y,z,vis]×33], "face": [[x,y,z]]}
+    frames: List[Dict[str, Any]] = Field(min_length=1, max_length=900)
+
+
+@router.post("/video-frames")
+def collect_video_frames(payload: VideoFramesPayload, admin: dict = Depends(require_admin)):
+    from src.data_collection import video_samples as vs
+    from src.services.video_import import dataset_conflict, save_plan
+
+    try:
+        plan = vs.build_samples(vs.parse_raw_frames(payload.frames), vs.VideoOptions(
+            kind=payload.kind, width=payload.width, height=payload.height,
+            one_hand=payload.one_hand, holistic=payload.holistic,
+            start=payload.start, end=payload.end,
+        ))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    conflict = dataset_conflict(payload.dataset_name, payload.kind, payload.holistic)
+    if conflict:
+        return {"ok": False, "error": conflict}
+    if not payload.commit:
+        return {"ok": True, "committed": False, "stats": plan.stats}
+    if not plan.samples:
+        return {"ok": False, "error": "O vídeo não gerou nenhuma amostra."}
+    result = save_plan(plan, payload.kind, payload.label.strip(), payload.dataset_name.strip(),
+                       admin.get("user_id"))
+    return {"ok": True, "committed": True, "stats": plan.stats, "result": result}
+
+
 @router.post("/dynamic/start")
 async def collect_dynamic_start(payload: DynamicStartPayload, user: dict = Depends(verify_token)):
     return get_service().collect_dynamic_start(payload.label, payload.dataset_name, user.get("user_id"))
@@ -93,11 +142,6 @@ class RenameDatasetPayload(BaseModel):
 class RenameLabelPayload(BaseModel):
     new_label: str
 
-def require_admin(user: dict = Depends(verify_token)):
-    if user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Permissão negada. Apenas admins podem realizar esta ação.")
-    return user
-
 @router.delete("/datasets/{dataset_id}")
 async def delete_dataset(dataset_id: str, force: bool = False, admin: dict = Depends(require_admin)):
     return get_service().delete_dataset(dataset_id, force=force)
@@ -134,6 +178,20 @@ def approve_quarantine(item_id: str, payload: Optional[ApproveQuarantinePayload]
                        admin: dict = Depends(require_admin)):
     return get_service().approve_quarantine(item_id, payload.label if payload else None)
 
+@router.get("/audit-summary")
+def audit_summary(admin: dict = Depends(require_admin)):
+    """Amostras ja' gravadas que a auditoria aponta, por dataset."""
+    return get_service().audit_summary()
+
+class QuarantineSuspectsPayload(BaseModel):
+    limit: int = Field(100, ge=1, le=100)
+
+@router.post("/datasets/{dataset_id}/quarantine-suspects")
+def quarantine_suspects(dataset_id: str, payload: Optional[QuarantineSuspectsPayload] = None,
+                        admin: dict = Depends(require_admin)):
+    """Move as piores suspeitas para a quarentena (reversivel pela aprovacao)."""
+    return get_service().quarantine_suspects(dataset_id, payload.limit if payload else 100)
+
 @router.get("/datasets/{dataset_id}/audit")
 def audit_dataset(dataset_id: str, label: Optional[str] = None, status: Optional[str] = None,
                   limit: int = 60, offset: int = 0, admin: dict = Depends(require_admin)):
@@ -141,7 +199,7 @@ def audit_dataset(dataset_id: str, label: Optional[str] = None, status: Optional
     Explorador de datasets: veredito de cada amostra (piores primeiro),
     resumo por sinal e as features da pagina para desenhar a mao.
     `status`: accepted | suspect | rejected | problems (suspect+rejected) | all.
-    Cache de 10 min por dataset.
+    Calculada em segundo plano e guardada; `state`: computing | ready.
     """
     return get_service().audit_dataset(dataset_id, label, status, limit, offset)
 
