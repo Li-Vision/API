@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from src.validation import sample_validator as sv  # noqa: E402
-from src.validation.audit import audit_rows, summarize  # noqa: E402,F401
+from src.validation.audit import audit_rows, quarantine_item, summarize  # noqa: E402,F401
 
 
 def _worst_z(r) -> float:
@@ -72,17 +72,7 @@ def move_to_quarantine(supabase, dataset_id: str, kind: str, rows_by_id: dict, r
     for r in results:
         if r["status"] == sv.STATUS_ACCEPTED or r["id"] is None:
             continue
-        row = rows_by_id[r["id"]]
-        item = {
-            "dataset_id": dataset_id,
-            "label": r["label"],
-            "kind": kind,
-            "features": row["features"],
-            "reasons": r["reasons"],
-            "scores": {**r["scores"], "audit_status": r["status"], "original_sample_id": r["id"]},
-        }
-        if row.get("user_id"):
-            item["user_id"] = row["user_id"]
+        item = quarantine_item(dataset_id, kind, r, rows_by_id[r["id"]])
         # Copia antes de apagar: se o delete falhar, sobra duplicata, nunca perda.
         supabase.table(QUARANTINE_TABLE).insert(item).execute()
         supabase.table("samples").delete().eq("id", r["id"]).execute()

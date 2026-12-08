@@ -178,6 +178,20 @@ def approve_quarantine(item_id: str, payload: Optional[ApproveQuarantinePayload]
                        admin: dict = Depends(require_admin)):
     return get_service().approve_quarantine(item_id, payload.label if payload else None)
 
+@router.get("/audit-summary")
+def audit_summary(admin: dict = Depends(require_admin)):
+    """Amostras ja' gravadas que a auditoria aponta, por dataset."""
+    return get_service().audit_summary()
+
+class QuarantineSuspectsPayload(BaseModel):
+    limit: int = Field(100, ge=1, le=100)
+
+@router.post("/datasets/{dataset_id}/quarantine-suspects")
+def quarantine_suspects(dataset_id: str, payload: Optional[QuarantineSuspectsPayload] = None,
+                        admin: dict = Depends(require_admin)):
+    """Move as piores suspeitas para a quarentena (reversivel pela aprovacao)."""
+    return get_service().quarantine_suspects(dataset_id, payload.limit if payload else 100)
+
 @router.get("/datasets/{dataset_id}/audit")
 def audit_dataset(dataset_id: str, label: Optional[str] = None, status: Optional[str] = None,
                   limit: int = 60, offset: int = 0, admin: dict = Depends(require_admin)):
@@ -185,7 +199,7 @@ def audit_dataset(dataset_id: str, label: Optional[str] = None, status: Optional
     Explorador de datasets: veredito de cada amostra (piores primeiro),
     resumo por sinal e as features da pagina para desenhar a mao.
     `status`: accepted | suspect | rejected | problems (suspect+rejected) | all.
-    Cache de 10 min por dataset.
+    Calculada em segundo plano e guardada; `state`: computing | ready.
     """
     return get_service().audit_dataset(dataset_id, label, status, limit, offset)
 

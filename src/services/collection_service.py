@@ -1,4 +1,5 @@
 import logging
+import threading
 from typing import Optional, Dict, Any, List
 from src.core.supabase_client import supabase, supabase_admin
 from src.core.pagination import fetch_all
@@ -10,6 +11,8 @@ from src.services.collection_queue import CollectJob, collection_queue
 from src.validation import sample_validator as sv
 
 logger = logging.getLogger(__name__)
+
+_QUARANTINE_MOVE_LOCK = threading.Lock()
 
 # Frames por sequencia dinamica (janela do modelo).
 DYNAMIC_WINDOW = 15
@@ -400,7 +403,9 @@ class CollectionService:
                 if label:
                     q = q.eq("label", label.upper())
                 return q
-            return {"ok": True, "items": fetch_all(query)}
+            # Com os vetores a pagina tem de ser pequena (statement timeout).
+            items = fetch_all(query, page_size=100) if with_features else fetch_all(query)
+            return {"ok": True, "items": items}
         except Exception as e:
             return {"ok": False, "error": f"Quarentena indisponível (migração aplicada?): {e}"}
 
@@ -446,7 +451,7 @@ class CollectionService:
         from src.services.collection_queue import QUARANTINE_TABLE
         try:
             res = supabase.table(QUARANTINE_TABLE).select(
-                "id, dataset_id, label, features, user_id").eq("id", item_id).execute()
+                "id, dataset_id, label, features, user_id, scores").eq("id", item_id).execute()
             if not res.data:
                 return {"ok": False, "error": "Item não encontrado na quarentena."}
             item = res.data[0]
@@ -458,10 +463,20 @@ class CollectionService:
                 row["label"] = new_label
             if item.get("user_id"):
                 row["user_id"] = item["user_id"]
+            # Veio da auditoria: volta com o id e a data de antes.
+            origin = item.get("scores") or {}
+            original_id = origin.get("original_sample_id")
+            if original_id:
+                row["id"] = original_id
+                if origin.get("original_created_at"):
+                    row["created_at"] = origin["original_created_at"]
             # Insere ANTES de apagar: se a segunda etapa falhar, sobra uma copia
             # na quarentena, nunca a amostra perdida.
             retry_transient(lambda: supabase.table("samples").insert(row).execute())
             supabase.table(QUARANTINE_TABLE).delete().eq("id", item_id).execute()
+            if original_id:
+                from src.validation.audit import audit_cache
+                audit_cache.mark_reviewed(item["dataset_id"], original_id)
             _invalidate_samples(item["dataset_id"])
             return {"ok": True, "label": row["label"]}
         except Exception as e:
@@ -479,18 +494,15 @@ class CollectionService:
     # ------------------------------------------------------------------
     # Explorador de datasets (painel web)
     # ------------------------------------------------------------------
-    def audit_dataset(self, dataset_id: str, label: Optional[str] = None,
-                      status: Optional[str] = None, limit: int = 60, offset: int = 0) -> dict:
-        """
-        Veredito de cada amostra do dataset, piores primeiro, paginado. As
-        features vem so' para as amostras da pagina (para desenhar a mao).
-        """
-        from src.validation.audit import audit_cache, summarize
+    def _audit(self, ds: dict) -> tuple:
+        """(entrada, calculando?, erro) da auditoria de um dataset {id, type}."""
+        from src.validation.audit import audit_cache
 
-        ds = supabase.table("datasets").select("id, name, type").eq("id", dataset_id).execute().data
-        if not ds:
-            return {"ok": False, "error": "Dataset não encontrado."}
-        kind = sv.KIND_DYNAMIC if ds[0]["type"] == "dynamic" else sv.KIND_STATIC
+        dataset_id = ds["id"]
+        kind = sv.KIND_DYNAMIC if ds["type"] == "dynamic" else sv.KIND_STATIC
+        newest = (supabase.table("samples").select("created_at", count="exact")
+                  .eq("dataset_id", dataset_id).order("created_at", desc=True).limit(1).execute())
+        signature = f"{newest.count}:{newest.data[0]['created_at'] if newest.data else ''}"
 
         def load():
             rows = fetch_all(
@@ -501,7 +513,28 @@ class CollectionService:
             )
             return rows, kind
 
-        results, computed_at = audit_cache.get(dataset_id, load)
+        return audit_cache.fetch(dataset_id, signature, load)
+
+    def audit_dataset(self, dataset_id: str, label: Optional[str] = None,
+                      status: Optional[str] = None, limit: int = 60, offset: int = 0) -> dict:
+        """
+        Veredito de cada amostra do dataset, piores primeiro, paginado. As
+        features vem so' para as amostras da pagina (para desenhar a mao).
+
+        Nao espera o calculo: enquanto nao ha' resultado, `state` e'
+        "computing" e o painel pergunta de novo.
+        """
+        from src.validation.audit import summarize
+
+        ds = supabase.table("datasets").select("id, name, type").eq("id", dataset_id).execute().data
+        if not ds:
+            return {"ok": False, "error": "Dataset não encontrado."}
+        kind = sv.KIND_DYNAMIC if ds[0]["type"] == "dynamic" else sv.KIND_STATIC
+
+        entry, computing, error = self._audit(ds[0])
+        if entry is None and error:
+            return {"ok": False, "error": f"A auditoria falhou: {error}"}
+        results = entry["results"] if entry else []
 
         filtered = results
         if label:
@@ -522,14 +555,72 @@ class CollectionService:
 
         return {
             "ok": True,
+            "state": "ready" if entry else "computing",
+            "refreshing": computing,
             "dataset": ds[0],
             "kind": kind,
-            "computed_at": computed_at,
+            "computed_at": entry["computed_at"] if entry else None,
             "summary": summarize(results),
             "total": len(filtered),
             "offset": offset,
             "items": page,
         }
+
+    def audit_summary(self) -> dict:
+        """Quantas amostras de cada dataset a auditoria aponta (tela de quarentena)."""
+        out = []
+        for ds in supabase.table("datasets").select("id, name, type").execute().data:
+            entry, computing, error = self._audit(ds)
+            out.append({
+                "dataset_id": ds["id"],
+                "name": ds["name"],
+                "state": "ready" if entry else "error" if error else "computing",
+                "refreshing": computing,
+                "pending": sum(r["status"] != sv.STATUS_ACCEPTED for r in entry["results"]) if entry else None,
+            })
+        return {"ok": True, "datasets": sorted(out, key=lambda d: d["name"])}
+
+    def quarantine_suspects(self, dataset_id: str, limit: int = 100) -> dict:
+        """
+        Tira de `samples` as piores amostras apontadas pela auditoria e as poe
+        na quarentena para revisao. Nada e' apagado: aprovar devolve.
+        """
+        from src.services.collection_queue import QUARANTINE_TABLE
+        from src.validation.audit import audit_cache, quarantine_item
+
+        ds = supabase.table("datasets").select("id, name, type").eq("id", dataset_id).execute().data
+        if not ds:
+            return {"ok": False, "error": "Dataset não encontrado."}
+        kind = sv.KIND_DYNAMIC if ds[0]["type"] == "dynamic" else sv.KIND_STATIC
+
+        with _QUARANTINE_MOVE_LOCK:  # dois cliques nao duplicam a copia
+            entry, _, _ = self._audit(ds[0])
+            if entry is None:
+                return {"ok": False, "error": "A auditoria deste dataset ainda está sendo calculada."}
+            bad = [r for r in entry["results"] if r["status"] != sv.STATUS_ACCEPTED]
+            bad = bad[:max(1, min(limit, 100))]
+
+            moved = 0
+            try:
+                for i in range(0, len(bad), 25):
+                    chunk = bad[i:i + 25]
+                    rows = (supabase.table("samples").select("id, features, user_id, created_at")
+                            .in_("id", [r["id"] for r in chunk]).execute().data)
+                    by_id = {row["id"]: row for row in rows}
+                    present = [r for r in chunk if r["id"] in by_id]
+                    if present:
+                        # Copia antes de apagar: se o delete falhar, sobra duplicata, nunca perda.
+                        supabase.table(QUARANTINE_TABLE).insert(
+                            [quarantine_item(dataset_id, kind, r, by_id[r["id"]]) for r in present]).execute()
+                        supabase.table("samples").delete().in_("id", [r["id"] for r in present]).execute()
+                        moved += len(present)
+                    audit_cache.remove(dataset_id, [r["id"] for r in chunk])
+            except Exception as e:
+                logger.error("[quarantine_suspects] Erro: %s", e)
+                return {"ok": False, "error": f"Parou depois de mover {moved}: {e}"}
+            finally:
+                collection_queue.invalidate(dataset_id)
+        return {"ok": True, "moved": moved}
 
     def delete_sample(self, sample_id: str) -> dict:
         """Apaga UMA amostra (descartada no explorador de datasets)."""
@@ -538,6 +629,8 @@ class CollectionService:
             if not res.data:
                 return {"ok": False, "error": "Amostra não encontrada."}
             supabase.table("samples").delete().eq("id", sample_id).execute()
+            from src.validation.audit import audit_cache
+            audit_cache.remove(res.data[0]["dataset_id"], [sample_id])
             _invalidate_samples(res.data[0]["dataset_id"])
             return {"ok": True}
         except Exception as e:
