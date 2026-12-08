@@ -11,3 +11,6 @@ __pycache__/
 
 # Ambiente local de treino (scripts/train_local.py)
 .venv-train/
+
+# Modelos de teste (scripts/train_experiment.py), nunca publicados
+models/experimental/
