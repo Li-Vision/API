@@ -3,7 +3,7 @@
 # pickle e precisa carregar no servidor.
 numpy
 pandas
-scikit-learn==1.5.2
+scikit-learn==1.10.0
 joblib
 threadpoolctl
 torch
