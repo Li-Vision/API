@@ -1,7 +1,7 @@
 import os
 import socket
 from urllib.parse import urlparse
-from supabase import create_client, Client
+from supabase import create_client, Client, ClientOptions
 from dotenv import load_dotenv
 
 # Carrega as variáveis do .env file
@@ -35,8 +35,18 @@ except socket.gaierror as exc:
         "Verifique se a URL está correta e se o projeto Supabase não foi pausado ou removido."
     ) from exc
 
-# Client único a ser exportado e usado em todo o backend
+# Client de dados: usado em todo o backend, sempre com a service role.
+# NUNCA chamar auth.sign_up / sign_in / refresh_session nele: o supabase-py troca
+# o header Authorization pelo token do usuário logado, e a partir daí todas as
+# queries passam a ser barradas pelo RLS (erro 42501).
 supabase: Client = create_client(url, key)
 
-# Client admin seguro (não sofre mutação ao chamar auth.sign_up)
+# Mesmo papel do client acima (service role), usado em perfis e storage.
 supabase_admin: Client = create_client(url, key)
+
+# Client exclusivo para login, cadastro, refresh e reset de senha. A sessão do
+# usuário fica presa aqui e não vaza para as queries. Sem auto refresh: o
+# servidor não pode renovar (e rotacionar) o refresh token que pertence ao app.
+supabase_auth: Client = create_client(
+    url, key, options=ClientOptions(auto_refresh_token=False, persist_session=False)
+)
