@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 _fake = types.ModuleType("src.core.supabase_client")
 _fake.supabase = None
 _fake.supabase_admin = None
+_fake.supabase_auth = None
 sys.modules.setdefault("src.core.supabase_client", _fake)
 
 from src.api.holistic import parse_input  # noqa: E402

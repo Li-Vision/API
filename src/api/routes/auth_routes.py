@@ -1,8 +1,6 @@
-import os
-from supabase import create_client
 from fastapi import APIRouter, HTTPException, Depends, Header, UploadFile, File
 from pydantic import BaseModel
-from src.core.supabase_client import supabase, supabase_admin
+from src.core.supabase_client import supabase, supabase_admin, supabase_auth
 
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
@@ -55,7 +53,7 @@ def verify_token(authorization: str = Header(None)):
 async def register(payload: RegisterPayload):
     try:
         # Registra usando a API Auth do Supabase
-        res = supabase.auth.sign_up({
+        res = supabase_auth.auth.sign_up({
             "email": payload.email,
             "password": payload.password
         })
@@ -84,7 +82,7 @@ async def register(payload: RegisterPayload):
 @router.post("/login")
 async def login(payload: AuthPayload):
     try:
-        res = supabase.auth.sign_in_with_password({
+        res = supabase_auth.auth.sign_in_with_password({
             "email": payload.email,
             "password": payload.password
         })
@@ -133,7 +131,7 @@ async def forgot_password(payload: ForgotPasswordPayload):
         raise HTTPException(status_code=400, detail="E-mail é obrigatório")
 
     try:
-        supabase.auth.reset_password_for_email(email)
+        supabase_auth.auth.reset_password_for_email(email)
     except Exception as e:
         # Não propaga: ver a docstring. Rate limit do Supabase também cai aqui.
         print(f"[forgot-password] falha ao enviar para {email!r}: {e}")
@@ -144,7 +142,7 @@ async def forgot_password(payload: ForgotPasswordPayload):
 async def refresh_token(payload: RefreshPayload):
     """Renova o access_token usando um refresh_token do Supabase."""
     try:
-        res = supabase.auth.refresh_session(payload.refresh_token)
+        res = supabase_auth.auth.refresh_session(payload.refresh_token)
         return {
             "ok": True,
             "token": res.session.access_token,
